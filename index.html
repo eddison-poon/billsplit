@@ -235,6 +235,8 @@
   var TESSERACT_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   var PADDLE_SRC = 'https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/+esm';
   var ORT_WASM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/';
+  var OCR_MAX_SIDE = 1280;
+  var previewObjectUrl = '';
 
   // ---------- money helpers (integer cents) ----------
   function toCents(v){
@@ -526,7 +528,7 @@
     return {cents: toCents(raw), raw: raw, index: m.index};
   }
   function isModifierLine(line){
-    return /^\s*(>>|＞＞|>|›)\s*/.test(line) || /\s>>\s/.test(line);
+    return /^\s*(>>|＞＞|>|›)\s*/.test(line) || /\s(>>|>)\s/.test(line) || /^(hot soy garlic|seasoned fries|plain)\b/i.test(line);
   }
   function boxMetrics(poly){
     var xs = [], ys = [];
@@ -576,6 +578,8 @@
   function cleanItemName(name){
     return normalizeLine(name)
       .replace(/^\d+\s*[xX]\s*/, '')
+      .replace(/^[xX]\s+/, '')
+      .replace(/^\d+\s+(?=\()/, '')
       .replace(/^[\d]+[\.\)]\s*/, '')
       .replace(/[.\-_=]{2,}/g, ' ')
       .replace(/(?:\s+(?:CA\$|C\$|\$)?\d{1,4}(?:\.\d{1,2})?)+$/g, '')
@@ -657,30 +661,51 @@
     });
   }
 
-  function preprocessImage(file){
+  function releaseCanvas(canvas){
+    if (!canvas) return;
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  function setPreviewUrl(url){
+    if (previewObjectUrl && previewObjectUrl !== url) URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = url || '';
+  }
+  function preparePhoto(file){
     return new Promise(function(resolve, reject){
       var url = URL.createObjectURL(file);
       var img = new Image();
       img.onload = function(){
+        var canvas = null;
         try {
-          var maxSide = 2200;
-          var scale = 1;
-          var longSide = Math.max(img.width, img.height);
-          if (longSide > maxSide) scale = maxSide / longSide;
-          else if (img.width < 900) scale = Math.min(2.2, 1100 / img.width);
-          var w = Math.max(1, Math.round(img.width * scale));
-          var h = Math.max(1, Math.round(img.height * scale));
-          var canvas = document.createElement('canvas');
+          var srcW = img.naturalWidth || img.width;
+          var srcH = img.naturalHeight || img.height;
+          var longSide = Math.max(srcW, srcH) || 1;
+          var scale = longSide > OCR_MAX_SIDE ? OCR_MAX_SIDE / longSide : 1;
+          if (srcW < 900 && longSide < OCR_MAX_SIDE) scale = Math.min(2.2, 1100 / srcW);
+          var w = Math.max(1, Math.round(srcW * scale));
+          var h = Math.max(1, Math.round(srcH * scale));
+          canvas = document.createElement('canvas');
           canvas.width = w; canvas.height = h;
-          var ctx = canvas.getContext('2d');
+          var ctx = canvas.getContext('2d', { alpha: false });
+          if (!ctx) throw new Error('Could not prepare that photo');
           ctx.fillStyle = '#fff';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          URL.revokeObjectURL(url);
-          canvas.toBlob(function(blob){ blob ? resolve(blob) : resolve(file); }, 'image/png');
+          canvas.toBlob(function(blob){
+            releaseCanvas(canvas);
+            URL.revokeObjectURL(url);
+            if (!blob){ reject(new Error('Could not prepare that photo')); return; }
+            resolve({
+              blob: blob,
+              previewUrl: URL.createObjectURL(blob),
+              width: w,
+              height: h
+            });
+          }, 'image/jpeg', 0.86);
         } catch (err) {
+          releaseCanvas(canvas);
           URL.revokeObjectURL(url);
-          resolve(file);
+          reject(err);
         }
       };
       img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Could not open that photo')); };
@@ -732,7 +757,7 @@
         var ocr = await mod.PaddleOCR.create({
           lang: 'en',
           ocrVersion: 'PP-OCRv5',
-          ortOptions: { backend: 'auto', wasmPaths: ORT_WASM }
+          ortOptions: { backend: 'wasm', wasmPaths: ORT_WASM }
         });
         paddleOcr = ocr;
         return ocr;
@@ -749,17 +774,16 @@
     if (job !== ocrJob) return '';
     setStatus('Reading the bill…', 'busy');
     setProgress(62, true);
-    var results = await ocr.predict(file, { textDetMaxSideLimit: 4000 });
+    var results = await ocr.predict(file, { textDetMaxSideLimit: OCR_MAX_SIDE });
     var result = results && results[0] ? results[0] : null;
     return itemsToLines(result && result.items ? result.items : []);
   }
 
   async function recognizeWithTesseract(file, job){
-    var prepared = await preprocessImage(file);
     if (job !== ocrJob) return '';
     var worker = await getWorker(job);
     if (job !== ocrJob) return '';
-    var result = await worker.recognize(prepared);
+    var result = await worker.recognize(file);
     return result && result.data ? result.data.text : '';
   }
 
@@ -767,29 +791,37 @@
     return {restaurant:'', party: party || 2, billTotal:0, svc:0, tax:0, items:[]};
   }
 
-  async function readBillPhoto(file, previewUrl, fileName){
+  async function readBillPhoto(file, fileName){
     var job = ++ocrJob;
-    showPreview(previewUrl, 'Your bill photo', 'Reading…', 'ocr', fileName);
-    setStatus('Reading the bill in your browser…', 'busy');
+    showPreview('', 'Your bill photo', 'Reading…', 'ocr', fileName);
+    setStatus('Preparing the photo…', 'busy');
     setProgress(6, true);
     document.body.classList.add('loaded');
     showResult(false);
 
     var fallbackParty = state.source ? (+$('partySize').value || 2) : 2;
     try {
+      var prepared = await preparePhoto(file);
+      if (job !== ocrJob) {
+        if (prepared && prepared.previewUrl) URL.revokeObjectURL(prepared.previewUrl);
+        return;
+      }
+      setPreviewUrl(prepared.previewUrl);
+      showPreview(prepared.previewUrl, 'Your bill photo', 'Reading…', 'ocr', fileName);
+      setStatus('Reading the bill in your browser…', 'busy');
       var text = '';
       try {
-        text = await recognizeWithPaddle(file, job);
+        text = await recognizeWithPaddle(prepared.blob, job);
       } catch (paddleErr) {
         if (job !== ocrJob) return;
         setStatus('Trying the backup reader…', 'busy');
-        text = await recognizeWithTesseract(file, job);
+        text = await recognizeWithTesseract(prepared.blob, job);
       }
       if (job !== ocrJob) return;
       var parsed = parseReceipt(text);
       if (!parsed.ok){
         try {
-          var fallbackText = await recognizeWithTesseract(file, job);
+          var fallbackText = await recognizeWithTesseract(prepared.blob, job);
           if (job !== ocrJob) return;
           var fallbackParsed = parseReceipt(fallbackText);
           if (fallbackParsed.ok) parsed = fallbackParsed;
@@ -797,7 +829,7 @@
       }
       setProgress(100, false);
       if (!parsed.ok){
-        showPreview(previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
+        showPreview(prepared.previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
         setStatus('Could not read this bill. Please enter the restaurant, items, service charge, tax and total yourself.', '');
         loadBill(blankBill(fallbackParty), 'photo');
         $('itemsBox').open = true;
@@ -811,7 +843,7 @@
         tax: parsed.tax,
         items: parsed.items
       };
-      showPreview(previewUrl, 'Your bill photo', 'OCR read', 'ocr', fileName);
+      showPreview(prepared.previewUrl, 'Your bill photo', 'OCR read', 'ocr', fileName);
       var missing = [];
       if (!parsed.restaurant) missing.push('restaurant');
       if (!parsed.party) missing.push('number of people');
@@ -827,7 +859,7 @@
     } catch (err) {
       if (job !== ocrJob) return;
       setProgress(0, false);
-      showPreview(previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
+      showPreview(previewObjectUrl || '', 'Your bill photo', 'Could not read', 'manual', fileName);
       setStatus('Could not read this bill' + (err && err.message ? ' (' + err.message + ')' : '') + '. Please enter the details yourself. The rest of the splitter still works.', '');
       loadBill(blankBill(fallbackParty), 'photo');
       $('itemsBox').open = true;
@@ -838,6 +870,7 @@
   $('demoBtn').addEventListener('click', function(){
     ocrJob++;
     setProgress(0, false);
+    setPreviewUrl('');
     showPreview(demoReceiptSVG(), 'Demo bill', 'Demo', 'demo', 'Green Garden Cafe · 4 people');
     setStatus('Demo: the details below are a prepared sample reading, not real OCR. Feel free to edit them.', 'info');
     $('itemsBox').open = false;
@@ -848,9 +881,8 @@
   function onPhoto(input){
     var f = input.files && input.files[0];
     if (!f) return;
-    var url = URL.createObjectURL(f);
     input.value = '';
-    readBillPhoto(f, url, f.name);
+    readBillPhoto(f, f.name);
   }
   $('camInput').addEventListener('change', function(){ onPhoto(this); });
   $('libInput').addEventListener('change', function(){ onPhoto(this); });
@@ -859,6 +891,8 @@
   $('resetBtn').addEventListener('click', function(){
     ocrJob++;
     state.source = null;
+    setPreviewUrl('');
+    $('previewImg').removeAttribute('src');
     $('preview').hidden = true; $('status').hidden = true;
     setProgress(0, false);
     showResult(false);
