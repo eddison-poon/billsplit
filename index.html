@@ -233,6 +233,8 @@
   var CATS = ['food','na','al'];
   var CAT_NAME = {food:'Food', na:'Non-alcoholic', al:'Alcoholic'};
   var TESSERACT_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  var PADDLE_SRC = 'https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/+esm';
+  var ORT_WASM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/';
 
   // ---------- money helpers (integer cents) ----------
   function toCents(v){
@@ -261,6 +263,8 @@
   var ocrJob = 0;
   var ocrWorker = null;
   var ocrWorkerLang = '';
+  var paddleOcr = null;
+  var paddleOcrPromise = null;
 
   // Demo bill
   var DEMO = {
@@ -486,9 +490,9 @@
 
   // ---------- receipt OCR parser ----------
   var NA_EXCEPTIONS = /\b(ginger ale|root beer|near beer)\b/i;
-  var ALCOHOL_RE = /\b(beers?|lagers?|ales?|ipa|stouts?|pilsners?|ciders?|wines?|merlots?|cabernets?|pinots?|chardonnays?|sauvignons?|prosecco|champagnes?|cocktails?|whisk(?:e)?ys?|vodkas?|gins?|rums?|tequilas?|sake|soju|liquors?|spirits?|draught|draft beer|sangria|mimosas?|martinis?|bourbon|scotch|brandy|cognac|liqueurs?|highballs?|bi[eè]res?|vins?|alcools?|cidres?)\b/i;
+  var ALCOHOL_RE = /\b(beers?|lagers?|ales?|ipa|stouts?|pilsners?|ciders?|wines?|merlots?|cabernets?|pinots?|chardonnays?|sauvignons?|prosecco|champagnes?|cocktails?|whisk(?:e)?ys?|vodkas?|gins?|rums?|tequilas?|sake|soju|liquors?|spirits?|draught|draft beer|sangria|mimosas?|martinis?|bourbon|scotch|brandy|cognac|liqueurs?|highballs?|pitchers?|sapporo|asahi|kirin|heineken|corona|budweiser|bud light|stella|guinness|tsingtao|modelo|coors|miller|sleeman|molson|labatt|bi[eè]res?|vins?|alcools?|cidres?)\b/i;
   var NA_RE = /\b(teas?|coffees?|juices?|sodas?|cokes?|pepsi|colas?|sprites?|waters?|lemonades?|milk|lattes?|espressos?|cappuccinos?|americanos?|mochas?|smoothies?|cocoa|tonic|sparkling|perrier|kombucha|matcha|chai|milkshakes?|hot chocolate|th[eé]s?|caf[eé]s?|jus|eau|limonades?|lait)\b/i;
-  var SKIP_HEADER_RE = /(tel|phone|fax|www\.|http|gst[#:\s]|hst[#:\s]|bn[#:\s]|invoice|receipt|order\s*#|cashier|server|thank you|merci|welcome|address)/i;
+  var SKIP_HEADER_RE = /(tel|phone|fax|www\.|http|gst[#:\s]|hst[#:\s]|bn[#:\s]|invoice|receipt|order\s*#|cashier|server|thank you|merci|welcome|address|station|date\s*\/?\s*time|booth|^\s*bill\s*$|^\s*qty\b|product|^\s*price\s*$|^\s*sum\s*$)/i;
   var ADDRESS_RE = /\b(\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|drive|dr|way|lane)\b)|(\b(on|bc|ab|qc|mb|sk|ns|nb)\b\s*[a-z]\d[a-z])/i;
   var DATE_RE = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|\d{1,2}:\d{2})\b/;
   var PHONE_RE = /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/;
@@ -497,11 +501,19 @@
   var TAX_RE = /\b(taxe?s?|gst|hst|pst|qst|vat|tps|tvq|tvh)\b/i;
   var SVC_RE = /\b(service(\s+charge)?|svc|gratuity|tip|pourboire|frais\s+de\s+service)\b/i;
   var PAY_RE = /\b(cash|change|visa|mastercard|amex|debit|credit|payment|tender|paid|auth|approval|card)\b/i;
-  var PARTY_LABEL_RE = /\b(?:guests?|covers?|pax|people|party(?:\s+size)?|nombre\s+de\s+(?:personnes|clients)|couverts?|personnes)\s*[:#]?\s*(\d{1,2})\b/i;
+  var PARTY_LABEL_RE = /\b(?:guests?(?:\s*no\.?)?|covers?|pax|people|party(?:\s+size)?|nombre\s+de\s+(?:personnes|clients)|couverts?|personnes)\s*[:#]?\s*(\d{1,2})\b/i;
   var PARTY_COUNT_RE = /\b(\d{1,2})\s*(?:guests?|covers?|pax|people|personnes|couverts?)\b/i;
 
   function normalizeLine(s){
-    return String(s||'').replace(/[|]/g,' ').replace(/\s+/g,' ').trim();
+    return String(s||'')
+      .replace(/[|]/g,' ')
+      .replace(/[：]/g, ':')
+      .replace(/[×✕]/g, 'x')
+      .replace(/[（]/g, '(')
+      .replace(/[）]/g, ')')
+      .replace(/(\d),(\d{2})\b/g, '$1.$2')
+      .replace(/\s+/g,' ')
+      .trim();
   }
   function ocrPriceToken(s){
     return String(s||'').replace(/[Oo]/g,'0').replace(/[Il]/g,'1').replace(/,/g,'.');
@@ -513,6 +525,47 @@
     if (!/^\d{1,4}\.\d{2}$/.test(raw)) return null;
     return {cents: toCents(raw), raw: raw, index: m.index};
   }
+  function isModifierLine(line){
+    return /^\s*(>>|＞＞|>|›)\s*/.test(line) || /\s>>\s/.test(line);
+  }
+  function boxMetrics(poly){
+    var xs = [], ys = [];
+    (poly || []).forEach(function(pt){
+      xs.push(+pt[0] || 0);
+      ys.push(+pt[1] || 0);
+    });
+    if (!xs.length) return {x:0, y:0, r:0, b:0, cy:0, h:12};
+    var x = Math.min.apply(null, xs), r = Math.max.apply(null, xs);
+    var y = Math.min.apply(null, ys), b = Math.max.apply(null, ys);
+    return {x:x, y:y, r:r, b:b, cy:(y+b)/2, h:Math.max(8, b-y)};
+  }
+  function itemsToLines(items){
+    var boxes = (items || []).map(function(it){
+      var m = boxMetrics(it.poly);
+      return {text: normalizeLine(it.text), score: +it.score || 0, m: m};
+    }).filter(function(it){
+      if (!it.text) return false;
+      if (it.score && it.score < 0.45 && !/\d/.test(it.text)) return false;
+      return true;
+    });
+    boxes.sort(function(a,b){ return a.m.cy - b.m.cy || a.m.x - b.m.x; });
+    var heights = boxes.map(function(b){ return b.m.h; }).sort(function(a,b){ return a-b; });
+    var medianH = heights.length ? heights[Math.floor(heights.length/2)] : 16;
+    var lines = [];
+    boxes.forEach(function(box){
+      var line = lines.length ? lines[lines.length-1] : null;
+      if (!line || Math.abs(box.m.cy - line.cy) > medianH * 0.55){
+        lines.push({cy: box.m.cy, parts: [box]});
+      } else {
+        line.parts.push(box);
+        line.cy = (line.cy * (line.parts.length-1) + box.m.cy) / line.parts.length;
+      }
+    });
+    return lines.map(function(line){
+      line.parts.sort(function(a,b){ return a.m.x - b.m.x; });
+      return line.parts.map(function(p){ return p.text; }).join(' ');
+    }).join('\n');
+  }
   function classifyItem(name){
     var n = String(name||'');
     if (NA_EXCEPTIONS.test(n)) return 'na';
@@ -522,8 +575,10 @@
   }
   function cleanItemName(name){
     return normalizeLine(name)
+      .replace(/^\d+\s*[xX]\s*/, '')
       .replace(/^[\d]+[\.\)]\s*/, '')
       .replace(/[.\-_=]{2,}/g, ' ')
+      .replace(/(?:\s+(?:CA\$|C\$|\$)?\d{1,4}(?:\.\d{1,2})?)+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -560,14 +615,16 @@
         restaurant = line.replace(/^[^A-Za-zÀ-ÿ]+/, '').trim();
       }
 
+      if (isModifierLine(line)) return;
       if (!price) return;
       if (SUBTOTAL_RE.test(line)){ subtotal = price.cents; return; }
       if (TOTAL_RE.test(line) && !SUBTOTAL_RE.test(line)){ billTotal = price.cents; sawTotal = true; return; }
       if (SVC_RE.test(line)){ svc += price.cents; return; }
-      if (TAX_RE.test(line)){ tax += price.cents; return; }
+      if (TAX_RE.test(line) && !/hst\s*#|gst\s*#|bn\s*#/i.test(line)){ tax += price.cents; return; }
       if (PAY_RE.test(line)) return;
       if (!name || name.length < 2) return;
-      if (/^(qty|item|amount|price|description)$/i.test(name)) return;
+      if (/^(qty|item|amount|price|sum|description)$/i.test(name)) return;
+      if (/^\$?\d+\.\d{2}$/.test(name)) return;
       items.push({name: name, amt: price.cents, cat: classifyItem(name)});
     });
 
@@ -606,8 +663,11 @@
       var img = new Image();
       img.onload = function(){
         try {
-          var maxW = 1600;
-          var scale = img.width < 900 ? Math.min(2.2, 1100 / img.width) : Math.min(1, maxW / img.width);
+          var maxSide = 2200;
+          var scale = 1;
+          var longSide = Math.max(img.width, img.height);
+          if (longSide > maxSide) scale = maxSide / longSide;
+          else if (img.width < 900) scale = Math.min(2.2, 1100 / img.width);
           var w = Math.max(1, Math.round(img.width * scale));
           var h = Math.max(1, Math.round(img.height * scale));
           var canvas = document.createElement('canvas');
@@ -616,15 +676,6 @@
           ctx.fillStyle = '#fff';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          var data = ctx.getImageData(0, 0, w, h);
-          var px = data.data;
-          for (var i=0; i<px.length; i+=4){
-            var g = 0.299*px[i] + 0.587*px[i+1] + 0.114*px[i+2];
-            g = (g - 128) * 1.25 + 128;
-            g = g < 0 ? 0 : g > 255 ? 255 : g;
-            px[i] = px[i+1] = px[i+2] = g;
-          }
-          ctx.putImageData(data, 0, 0);
           URL.revokeObjectURL(url);
           canvas.toBlob(function(blob){ blob ? resolve(blob) : resolve(file); }, 'image/png');
         } catch (err) {
@@ -664,7 +715,52 @@
       ocrWorker = await Tesseract.createWorker('eng', 1, { logger: logger });
       ocrWorkerLang = 'eng';
     }
+    try { await ocrWorker.setParameters({ tessedit_pageseg_mode: '6' }); } catch (e) {}
     return ocrWorker;
+  }
+
+  async function getPaddle(job){
+    if (paddleOcr) return paddleOcr;
+    if (!paddleOcrPromise){
+      paddleOcrPromise = (async function(){
+        setStatus('Loading the receipt reader…', 'busy');
+        setProgress(12, true);
+        var mod = await import(PADDLE_SRC);
+        if (job !== ocrJob) throw new Error('cancelled');
+        setStatus('Loading receipt OCR models…', 'busy');
+        setProgress(28, true);
+        var ocr = await mod.PaddleOCR.create({
+          lang: 'en',
+          ocrVersion: 'PP-OCRv5',
+          ortOptions: { backend: 'auto', wasmPaths: ORT_WASM }
+        });
+        paddleOcr = ocr;
+        return ocr;
+      })().catch(function(err){
+        paddleOcrPromise = null;
+        throw err;
+      });
+    }
+    return paddleOcrPromise;
+  }
+
+  async function recognizeWithPaddle(file, job){
+    var ocr = await getPaddle(job);
+    if (job !== ocrJob) return '';
+    setStatus('Reading the bill…', 'busy');
+    setProgress(62, true);
+    var results = await ocr.predict(file, { textDetMaxSideLimit: 4000 });
+    var result = results && results[0] ? results[0] : null;
+    return itemsToLines(result && result.items ? result.items : []);
+  }
+
+  async function recognizeWithTesseract(file, job){
+    var prepared = await preprocessImage(file);
+    if (job !== ocrJob) return '';
+    var worker = await getWorker(job);
+    if (job !== ocrJob) return '';
+    var result = await worker.recognize(prepared);
+    return result && result.data ? result.data.text : '';
   }
 
   function blankBill(party){
@@ -681,13 +777,24 @@
 
     var fallbackParty = state.source ? (+$('partySize').value || 2) : 2;
     try {
-      var prepared = await preprocessImage(file);
+      var text = '';
+      try {
+        text = await recognizeWithPaddle(file, job);
+      } catch (paddleErr) {
+        if (job !== ocrJob) return;
+        setStatus('Trying the backup reader…', 'busy');
+        text = await recognizeWithTesseract(file, job);
+      }
       if (job !== ocrJob) return;
-      var worker = await getWorker(job);
-      if (job !== ocrJob) return;
-      var result = await worker.recognize(prepared);
-      if (job !== ocrJob) return;
-      var parsed = parseReceipt(result && result.data ? result.data.text : '');
+      var parsed = parseReceipt(text);
+      if (!parsed.ok){
+        try {
+          var fallbackText = await recognizeWithTesseract(file, job);
+          if (job !== ocrJob) return;
+          var fallbackParsed = parseReceipt(fallbackText);
+          if (fallbackParsed.ok) parsed = fallbackParsed;
+        } catch (fallbackErr) {}
+      }
       setProgress(100, false);
       if (!parsed.ok){
         showPreview(previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
@@ -773,6 +880,7 @@
     toCents: toCents,
     parseReceipt: parseReceipt,
     classifyItem: classifyItem,
+    itemsToLines: itemsToLines,
     readBillPhoto: readBillPhoto
   };
 })();
