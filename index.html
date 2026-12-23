@@ -33,8 +33,12 @@
   .tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid;vertical-align:middle}
   .tag.demo{color:var(--demo);border-color:var(--demo);background:#f5f0ff}
   .tag.manual{color:var(--warn);border-color:#f3c98b;background:var(--warnbg)}
+  .tag.ocr{color:var(--pri2);border-color:#99d5cf;background:#eef6f5}
   .status{margin-top:6px;font-size:12.5px;line-height:1.4;padding:6px 8px;border-radius:8px;background:var(--warnbg);color:#7a3e06}
   .status.info{background:#eef6f5;color:#115e59}
+  .status.busy{background:#eef6f5;color:#115e59}
+  .bar{height:6px;background:#d9ece9;border-radius:99px;overflow:hidden;margin-top:6px}
+  .bar>i{display:block;height:100%;width:0;background:var(--pri);border-radius:99px;transition:width .2s}
   /* summary */
   .sum{display:grid;grid-template-columns:minmax(0,1.6fr) 58px minmax(0,1fr);gap:6px;align-items:end}
   .fld label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:2px}
@@ -133,7 +137,7 @@
 </head>
 <body>
 <div class="wrap">
-  <header><h1>Bill Splitter</h1><span class="ver">First mockup</span></header>
+  <header><h1>Bill Splitter</h1><span class="ver">Photo OCR</span></header>
 
   <div class="modes" role="tablist" aria-label="Mode">
     <button type="button" class="on" id="mode1" aria-selected="true">Mode 1: Bill photo</button>
@@ -150,7 +154,7 @@
     </div>
     <input type="file" id="camInput" accept="image/*" capture="environment">
     <input type="file" id="libInput" accept="image/*">
-    <p class="note capture-note">"Take photo" opens your phone camera; "Choose photo" picks a picture from your library. Everything is processed on your device and nothing is uploaded.</p>
+    <p class="note capture-note">"Take photo" opens your phone camera; "Choose photo" picks a picture from your library. The photo is read in your browser and nothing is uploaded.</p>
 
     <div class="preview" id="preview" hidden>
       <img id="previewImg" alt="Bill preview">
@@ -161,6 +165,7 @@
       </div>
     </div>
     <div class="status" id="status" hidden></div>
+    <div class="bar" id="ocrBar" hidden><i id="ocrBarFill"></i></div>
   </section>
 
   <!-- Step 2 -->
@@ -218,7 +223,7 @@
     <div class="who" id="whoPays"></div>
   </section>
 
-  <p class="foot">First mockup: automatic bill reading is simulated; there is no real OCR yet.</p>
+  <p class="foot">OCR runs in your browser. Please check the extracted details and correct anything that looks wrong.</p>
 </div>
 
 <script>
@@ -227,6 +232,7 @@
   var $ = function(id){ return document.getElementById(id); };
   var CATS = ['food','na','al'];
   var CAT_NAME = {food:'Food', na:'Non-alcoholic', al:'Alcoholic'};
+  var TESSERACT_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 
   // ---------- money helpers (integer cents) ----------
   function toCents(v){
@@ -252,6 +258,9 @@
 
   // ---------- state ----------
   var state = { source:null, items:[], svc:0, tax:0, billTotal:0, party:1 };
+  var ocrJob = 0;
+  var ocrWorker = null;
+  var ocrWorkerLang = '';
 
   // Demo bill
   var DEMO = {
@@ -463,10 +472,267 @@
     $('previewName').textContent = name || '';
   }
 
+  function setStatus(text, kind){
+    var st = $('status');
+    st.hidden = !text;
+    st.className = 'status' + (kind ? ' ' + kind : '');
+    st.textContent = text || '';
+  }
+  function setProgress(pct, show){
+    var bar = $('ocrBar'), fill = $('ocrBarFill');
+    bar.hidden = !show;
+    fill.style.width = Math.max(0, Math.min(100, pct||0)) + '%';
+  }
+
+  // ---------- receipt OCR parser ----------
+  var NA_EXCEPTIONS = /\b(ginger ale|root beer|near beer)\b/i;
+  var ALCOHOL_RE = /\b(beers?|lagers?|ales?|ipa|stouts?|pilsners?|ciders?|wines?|merlots?|cabernets?|pinots?|chardonnays?|sauvignons?|prosecco|champagnes?|cocktails?|whisk(?:e)?ys?|vodkas?|gins?|rums?|tequilas?|sake|soju|liquors?|spirits?|draught|draft beer|sangria|mimosas?|martinis?|bourbon|scotch|brandy|cognac|liqueurs?|highballs?|bi[eè]res?|vins?|alcools?|cidres?)\b/i;
+  var NA_RE = /\b(teas?|coffees?|juices?|sodas?|cokes?|pepsi|colas?|sprites?|waters?|lemonades?|milk|lattes?|espressos?|cappuccinos?|americanos?|mochas?|smoothies?|cocoa|tonic|sparkling|perrier|kombucha|matcha|chai|milkshakes?|hot chocolate|th[eé]s?|caf[eé]s?|jus|eau|limonades?|lait)\b/i;
+  var SKIP_HEADER_RE = /(tel|phone|fax|www\.|http|gst[#:\s]|hst[#:\s]|bn[#:\s]|invoice|receipt|order\s*#|cashier|server|thank you|merci|welcome|address)/i;
+  var ADDRESS_RE = /\b(\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|drive|dr|way|lane)\b)|(\b(on|bc|ab|qc|mb|sk|ns|nb)\b\s*[a-z]\d[a-z])/i;
+  var DATE_RE = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|\d{1,2}:\d{2})\b/;
+  var PHONE_RE = /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/;
+  var SUBTOTAL_RE = /\b(sub\s*-?\s*total|sous[-\s]?total)\b/i;
+  var TOTAL_RE = /\b((grand\s+)?total|amount\s+due|balance\s+due|montant(\s+total)?|total\s+due)\b/i;
+  var TAX_RE = /\b(taxe?s?|gst|hst|pst|qst|vat|tps|tvq|tvh)\b/i;
+  var SVC_RE = /\b(service(\s+charge)?|svc|gratuity|tip|pourboire|frais\s+de\s+service)\b/i;
+  var PAY_RE = /\b(cash|change|visa|mastercard|amex|debit|credit|payment|tender|paid|auth|approval|card)\b/i;
+  var PARTY_LABEL_RE = /\b(?:guests?|covers?|pax|people|party(?:\s+size)?|nombre\s+de\s+(?:personnes|clients)|couverts?|personnes)\s*[:#]?\s*(\d{1,2})\b/i;
+  var PARTY_COUNT_RE = /\b(\d{1,2})\s*(?:guests?|covers?|pax|people|personnes|couverts?)\b/i;
+
+  function normalizeLine(s){
+    return String(s||'').replace(/[|]/g,' ').replace(/\s+/g,' ').trim();
+  }
+  function ocrPriceToken(s){
+    return String(s||'').replace(/[Oo]/g,'0').replace(/[Il]/g,'1').replace(/,/g,'.');
+  }
+  function extractPrice(line){
+    var m = String(line).match(/(?:CA\$|C\$|\$)?\s*([0-9OoIl]{1,4}(?:[.,][0-9OoIl]{2}))\s*$/);
+    if (!m) return null;
+    var raw = ocrPriceToken(m[1]);
+    if (!/^\d{1,4}\.\d{2}$/.test(raw)) return null;
+    return {cents: toCents(raw), raw: raw, index: m.index};
+  }
+  function classifyItem(name){
+    var n = String(name||'');
+    if (NA_EXCEPTIONS.test(n)) return 'na';
+    if (ALCOHOL_RE.test(n)) return 'al';
+    if (NA_RE.test(n)) return 'na';
+    return 'food';
+  }
+  function cleanItemName(name){
+    return normalizeLine(name)
+      .replace(/^[\d]+[\.\)]\s*/, '')
+      .replace(/[.\-_=]{2,}/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  function looksLikeHeaderNoise(line){
+    return SKIP_HEADER_RE.test(line) || ADDRESS_RE.test(line) || DATE_RE.test(line) || PHONE_RE.test(line) || /^[\d\W]+$/.test(line);
+  }
+  function extractParty(text){
+    var labeled = String(text||'').match(PARTY_LABEL_RE);
+    if (labeled){
+      var n = +labeled[1];
+      if (n >= 1 && n <= 20) return n;
+    }
+    var counted = String(text||'').match(PARTY_COUNT_RE);
+    if (counted){
+      var before = String(text||'').slice(Math.max(0, counted.index - 12), counted.index);
+      if (!/\btable\s*[:#]?\s*$/i.test(before)){
+        var m = +counted[1];
+        if (m >= 1 && m <= 20) return m;
+      }
+    }
+    return 0;
+  }
+  function parseReceipt(text){
+    var lines = String(text||'').split(/\r?\n/).map(normalizeLine).filter(Boolean);
+    var restaurant = '', party = extractParty(text), billTotal = 0, svc = 0, tax = 0, subtotal = 0;
+    var items = [];
+    var sawTotal = false;
+
+    lines.forEach(function(line){
+      var price = extractPrice(line);
+      var name = price ? cleanItemName(line.slice(0, price.index)) : line;
+
+      if (!restaurant && !price && !looksLikeHeaderNoise(line) && !/\b(table|tbl|guests?|covers?|pax)\b/i.test(line) && /[A-Za-zÀ-ÿ]{3,}/.test(line) && line.length <= 42){
+        restaurant = line.replace(/^[^A-Za-zÀ-ÿ]+/, '').trim();
+      }
+
+      if (!price) return;
+      if (SUBTOTAL_RE.test(line)){ subtotal = price.cents; return; }
+      if (TOTAL_RE.test(line) && !SUBTOTAL_RE.test(line)){ billTotal = price.cents; sawTotal = true; return; }
+      if (SVC_RE.test(line)){ svc += price.cents; return; }
+      if (TAX_RE.test(line)){ tax += price.cents; return; }
+      if (PAY_RE.test(line)) return;
+      if (!name || name.length < 2) return;
+      if (/^(qty|item|amount|price|description)$/i.test(name)) return;
+      items.push({name: name, amt: price.cents, cat: classifyItem(name)});
+    });
+
+    if (!sawTotal && subtotal) billTotal = subtotal + svc + tax;
+    if (!sawTotal && !billTotal && items.length){
+      billTotal = items.reduce(function(s, it){ return s + it.amt; }, 0) + svc + tax;
+    }
+    var ok = items.length > 0 || billTotal > 0;
+    return {
+      ok: ok,
+      restaurant: restaurant,
+      party: party,
+      billTotal: billTotal,
+      svc: svc,
+      tax: tax,
+      items: items,
+      text: String(text||'')
+    };
+  }
+
+  function loadScript(src){
+    return new Promise(function(resolve, reject){
+      if (window.Tesseract){ resolve(window.Tesseract); return; }
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = function(){ window.Tesseract ? resolve(window.Tesseract) : reject(new Error('OCR library failed to start')); };
+      s.onerror = function(){ reject(new Error('Could not load the OCR library')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function preprocessImage(file){
+    return new Promise(function(resolve, reject){
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function(){
+        try {
+          var maxW = 1600;
+          var scale = img.width < 900 ? Math.min(2.2, 1100 / img.width) : Math.min(1, maxW / img.width);
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+          var canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          var data = ctx.getImageData(0, 0, w, h);
+          var px = data.data;
+          for (var i=0; i<px.length; i+=4){
+            var g = 0.299*px[i] + 0.587*px[i+1] + 0.114*px[i+2];
+            g = (g - 128) * 1.25 + 128;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            px[i] = px[i+1] = px[i+2] = g;
+          }
+          ctx.putImageData(data, 0, 0);
+          URL.revokeObjectURL(url);
+          canvas.toBlob(function(blob){ blob ? resolve(blob) : resolve(file); }, 'image/png');
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          resolve(file);
+        }
+      };
+      img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('Could not open that photo')); };
+      img.src = url;
+    });
+  }
+
+  function progressLabel(m){
+    var status = (m && m.status) || '';
+    var pct = Math.round(((m && m.progress) || 0) * 100);
+    if (/loading tesseract core/i.test(status)) return {text:'Loading OCR engine… ' + pct + '%', pct: Math.max(8, pct * 0.25)};
+    if (/loading language/i.test(status)) return {text:'Loading English and French OCR data… ' + pct + '%', pct: 25 + pct * 0.2};
+    if (/initializ/i.test(status)) return {text:'Starting OCR… ' + pct + '%', pct: 45 + pct * 0.1};
+    if (/recognizing/i.test(status)) return {text:'Reading the bill… ' + pct + '%', pct: 55 + pct * 0.45};
+    return {text:'Reading the bill…', pct: 12};
+  }
+
+  async function getWorker(job, onProgress){
+    var Tesseract = await loadScript(TESSERACT_SRC);
+    if (ocrWorker && ocrWorkerLang) return ocrWorker;
+    var logger = function(m){
+      if (job !== ocrJob) return;
+      var p = progressLabel(m);
+      setStatus(p.text, 'busy');
+      setProgress(p.pct, true);
+      if (onProgress) onProgress(p);
+    };
+    try {
+      ocrWorker = await Tesseract.createWorker('eng+fra', 1, { logger: logger });
+      ocrWorkerLang = 'eng+fra';
+    } catch (err) {
+      ocrWorker = await Tesseract.createWorker('eng', 1, { logger: logger });
+      ocrWorkerLang = 'eng';
+    }
+    return ocrWorker;
+  }
+
+  function blankBill(party){
+    return {restaurant:'', party: party || 2, billTotal:0, svc:0, tax:0, items:[]};
+  }
+
+  async function readBillPhoto(file, previewUrl, fileName){
+    var job = ++ocrJob;
+    showPreview(previewUrl, 'Your bill photo', 'Reading…', 'ocr', fileName);
+    setStatus('Reading the bill in your browser…', 'busy');
+    setProgress(6, true);
+    document.body.classList.add('loaded');
+    showResult(false);
+
+    var fallbackParty = state.source ? (+$('partySize').value || 2) : 2;
+    try {
+      var prepared = await preprocessImage(file);
+      if (job !== ocrJob) return;
+      var worker = await getWorker(job);
+      if (job !== ocrJob) return;
+      var result = await worker.recognize(prepared);
+      if (job !== ocrJob) return;
+      var parsed = parseReceipt(result && result.data ? result.data.text : '');
+      setProgress(100, false);
+      if (!parsed.ok){
+        showPreview(previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
+        setStatus('Could not read this bill. Please enter the restaurant, items, service charge, tax and total yourself.', '');
+        loadBill(blankBill(fallbackParty), 'photo');
+        $('itemsBox').open = true;
+        return parsed;
+      }
+      var bill = {
+        restaurant: parsed.restaurant,
+        party: parsed.party || fallbackParty,
+        billTotal: parsed.billTotal,
+        svc: parsed.svc,
+        tax: parsed.tax,
+        items: parsed.items
+      };
+      showPreview(previewUrl, 'Your bill photo', 'OCR read', 'ocr', fileName);
+      var missing = [];
+      if (!parsed.restaurant) missing.push('restaurant');
+      if (!parsed.party) missing.push('number of people');
+      if (!parsed.items.length) missing.push('items');
+      if (!parsed.billTotal) missing.push('total');
+      setStatus(missing.length
+        ? 'Read the bill, but could not find ' + missing.join(', ') + '. Please check and fill in anything missing.'
+        : 'Bill read in your browser. Please check the details and correct anything that looks wrong.',
+        missing.length ? '' : 'info');
+      loadBill(bill, 'photo');
+      $('itemsBox').open = true;
+      return parsed;
+    } catch (err) {
+      if (job !== ocrJob) return;
+      setProgress(0, false);
+      showPreview(previewUrl, 'Your bill photo', 'Could not read', 'manual', fileName);
+      setStatus('Could not read this bill' + (err && err.message ? ' (' + err.message + ')' : '') + '. Please enter the details yourself. The rest of the splitter still works.', '');
+      loadBill(blankBill(fallbackParty), 'photo');
+      $('itemsBox').open = true;
+      return {ok:false, error: String(err && err.message || err)};
+    }
+  }
+
   $('demoBtn').addEventListener('click', function(){
+    ocrJob++;
+    setProgress(0, false);
     showPreview(demoReceiptSVG(), 'Demo bill', 'Demo', 'demo', 'Green Garden Cafe · 4 people');
-    var st = $('status'); st.hidden = false; st.className = 'status info';
-    st.textContent = 'Demo: the details below are a prepared sample reading, not real OCR. Feel free to edit them.';
+    setStatus('Demo: the details below are a prepared sample reading, not real OCR. Feel free to edit them.', 'info');
     $('itemsBox').open = false;
     loadBill(DEMO, 'demo');
     window.scrollTo(0,0);
@@ -476,23 +742,18 @@
     var f = input.files && input.files[0];
     if (!f) return;
     var url = URL.createObjectURL(f);
-    showPreview(url, 'Your bill photo', 'Not read automatically', 'manual', f.name);
-    var st = $('status'); st.hidden = false; st.className = 'status';
-    st.textContent = 'This first version cannot read bills yet (OCR is still simulated), so please fill in this photo yourself. Use the photo to enter the restaurant, number of people and total, and add each item with its category.';
-    var blank = {restaurant:'', party: state.source ? (+$('partySize').value||2) : 2, billTotal:0, svc:0, tax:0, items:[]};
-    if (state.source === 'photo'){ blank.party = +$('partySize').value || 2; }
-    loadBill(blank, 'photo');
-    setParty(blank.party);
-    $('itemsBox').open = true;
     input.value = '';
+    readBillPhoto(f, url, f.name);
   }
   $('camInput').addEventListener('change', function(){ onPhoto(this); });
   $('libInput').addEventListener('change', function(){ onPhoto(this); });
 
   $('previewImg').addEventListener('click', function(){ if (document.body.classList.contains('loaded')) this.classList.toggle('zoom'); });
   $('resetBtn').addEventListener('click', function(){
+    ocrJob++;
     state.source = null;
     $('preview').hidden = true; $('status').hidden = true;
+    setProgress(0, false);
     showResult(false);
     document.body.classList.remove('loaded');
     window.scrollTo({top:0, behavior:'smooth'});
@@ -506,7 +767,14 @@
   });
 
   // expose for tests
-  window.__billSplit = { state: state, recalc: recalc, toCents: toCents };
+  window.__billSplit = {
+    state: state,
+    recalc: recalc,
+    toCents: toCents,
+    parseReceipt: parseReceipt,
+    classifyItem: classifyItem,
+    readBillPhoto: readBillPhoto
+  };
 })();
 </script>
 </body>
