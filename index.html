@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bill Splitter (Mode 1)</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--muted:#667085;--line:#e3e6eb;--pri:#0f766e;--pri2:#115e59;--warn:#b45309;--warnbg:#fff7e6;--demo:#7c3aed;--food:#0f766e;--na:#2563eb;--al:#be185d}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang HK","PingFang TC","Noto Sans CJK TC","Microsoft JhengHei",sans-serif;-webkit-text-size-adjust:100%}
+  body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  .wrap{max-width:560px;margin:0 auto;padding:10px 10px 24px}
+  header{display:flex;align-items:baseline;gap:8px;padding:2px 2px 6px}
+  header h1{font-size:20px;margin:0}
+  header .ver{font-size:12px;color:var(--muted)}
+  .modes{display:flex;gap:6px;margin-bottom:8px}
+  .modes button{flex:1;border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 6px;font-size:14px;color:var(--ink)}
+  .modes button.on{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:600}
+  .modes button:disabled{color:#98a2b3;background:#eef0f3}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;margin-bottom:8px}
+  .card h2{font-size:15px;margin:0 0 6px;display:flex;align-items:center;gap:6px}
+  .note{font-size:12.5px;color:var(--muted);line-height:1.4;margin:4px 0 0}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .btn{display:flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1px solid var(--pri);background:var(--pri);color:#fff;font-size:15px;font-weight:600;padding:10px 8px;min-height:44px;cursor:pointer;text-align:center}
+  .btn.sec{background:#fff;color:var(--pri2)}
+  .btn.demo{grid-column:1 / -1;background:#fff;color:var(--demo);border-color:var(--demo);border-style:dashed}
+  .btn.small{min-height:34px;padding:5px 10px;font-size:13px;font-weight:500}
+  input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+  .preview{display:flex;gap:10px;align-items:flex-start;margin-top:8px}
+  .preview img{width:96px;max-height:150px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fafafa}
+  .preview .pinfo{flex:1;min-width:0;font-size:12.5px;line-height:1.45}
+  .preview .pinfo b{font-size:13.5px}
+  .tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid;vertical-align:middle}
+  .tag.demo{color:var(--demo);border-color:var(--demo);background:#f5f0ff}
+  .tag.manual{color:var(--warn);border-color:#f3c98b;background:var(--warnbg)}
+  .status{margin-top:6px;font-size:12.5px;line-height:1.4;padding:6px 8px;border-radius:8px;background:var(--warnbg);color:#7a3e06}
+  .status.info{background:#eef6f5;color:#115e59}
+  /* summary */
+  .sum{display:grid;grid-template-columns:minmax(0,1.6fr) 58px minmax(0,1fr);gap:6px;align-items:end}
+  .fld label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:2px}
+  .fld input,.fld select,select.ppl{width:100%;font-size:16px;border:1px solid #cfd4dc;border-radius:8px;padding:6px 6px;background:#fff;color:var(--ink);min-height:36px}
+  .fld input.num{text-align:right;font-variant-numeric:tabular-nums}
+  details{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px}
+  summary{font-size:13.5px;font-weight:600;cursor:pointer;padding:4px 0;list-style-position:outside}
+  summary .cnt{font-weight:400;color:var(--muted);font-size:12px}
+  table.items{width:100%;border-collapse:collapse;margin-top:4px}
+  table.items th{font-size:11px;color:var(--muted);font-weight:500;text-align:left;padding:2px 2px}
+  table.items td{padding:3px 2px;vertical-align:middle}
+  table.items input,table.items select{width:100%;font-size:15px;border:1px solid #cfd4dc;border-radius:7px;padding:5px 4px;min-height:34px;background:#fff}
+  table.items input.amt{text-align:right;font-variant-numeric:tabular-nums}
+  table.items td.del{width:30px}
+  table.items button{border:0;background:transparent;color:#98a2b3;font-size:18px;padding:4px;cursor:pointer}
+  .cat-food{border-left:3px solid var(--food)!important}
+  .cat-na{border-left:3px solid var(--na)!important}
+  .cat-al{border-left:3px solid var(--al)!important}
+  .charges{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-top:8px}
+  .charges .fld{grid-column:span 2}
+  .charges .fld:nth-child(n+4){grid-column:span 3}
+  .chk{margin-top:6px;font-size:12.5px;line-height:1.4}
+  .chk.ok{color:#067647}
+  .chk.bad{color:#b42318}
+  /* split rows */
+  .rows{display:flex;flex-direction:column;gap:6px}
+  .srow{display:grid;grid-template-columns:minmax(0,1fr) 78px minmax(0,1fr);gap:6px;align-items:center;border:1px solid var(--line);border-left:4px solid var(--food);border-radius:10px;padding:6px 8px;background:#fff}
+  .srow.na{border-left-color:var(--na)}
+  .srow.al{border-left-color:var(--al)}
+  .srow .lab{font-size:12.5px;color:var(--muted);line-height:1.2}
+  .srow .tot{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.25}
+  .srow .sub{font-size:10.5px;color:var(--muted);line-height:1.25}
+  .srow .mid{text-align:center}
+  .srow .mid label{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
+  select.ppl{text-align:center;padding:5px 2px;min-height:40px;font-weight:600}
+  .srow .pp{text-align:right}
+  .srow .pp .lab{font-size:12px}
+  .srow .each{font-size:18px;font-weight:700;color:var(--pri2);font-variant-numeric:tabular-nums;line-height:1.25}
+  .srow .rem{font-size:10.5px;color:var(--warn);line-height:1.25}
+  .rhead{font-size:14px;margin:0}
+  .rtop{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:6px}
+  .explain{font-size:12px;color:var(--muted);line-height:1.45;margin-top:6px}
+  .who{margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;font-size:12.5px;line-height:1.45}
+  .who b{font-variant-numeric:tabular-nums}
+  .combo{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;column-gap:8px;padding:3px 0}
+  .combo .cl{font-size:14px;font-weight:600}
+  .combo .cv{font-size:17px;font-weight:700;color:var(--pri2);font-variant-numeric:tabular-nums;text-align:right}
+  .combo .cd{grid-column:1 / -1;font-size:11px;color:var(--muted);line-height:1.3}
+  .remnote{font-size:11px;color:var(--muted);line-height:1.35;margin-top:3px}
+  .foot{font-size:11.5px;color:var(--muted);text-align:center;margin-top:6px}
+  [hidden]{display:none!important}
+  /* after a photo/demo is chosen: shrink the capture card so the split rows fit on a phone screen */
+  body.loaded .actions, body.loaded .capture-note{display:none}
+  body.loaded #captureCard{padding:8px 10px}
+  body.loaded #captureCard h2{display:none}
+  body.loaded .preview{margin-top:0;align-items:center}
+  body.loaded .preview img{width:46px;max-height:62px;cursor:zoom-in}
+  body.loaded .preview .pinfo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+  body.loaded .preview .pinfo .note{margin:0;flex-basis:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  body.loaded .preview .pinfo>div:last-child{margin-top:0!important;margin-left:auto}
+  body.loaded .status{margin-top:6px;padding:5px 8px}
+  body.loaded .wrap{padding-top:6px}
+  body.loaded header{padding-bottom:3px}
+  body.loaded .modes{margin-bottom:6px}
+  body.loaded .modes button{padding:5px 6px}
+  body.loaded .card{margin-bottom:6px}
+  body.loaded #editCard, body.loaded #resultCard{padding:8px 10px}
+  body.loaded .preview img{max-height:52px}
+  body.loaded .srow{padding:5px 8px}
+  .srow .rem{white-space:nowrap}
+  /* English labels are longer: tighten vertical spacing on phones so the three split rows still fit */
+  @media (max-width:430px){
+    body.loaded .wrap{padding-top:4px}
+    body.loaded header{padding-bottom:2px}
+    body.loaded .modes{margin-bottom:4px}
+    body.loaded .card{margin-bottom:5px}
+    body.loaded #captureCard{padding:6px 10px}
+    body.loaded .preview img{max-height:44px}
+    body.loaded .status{margin-top:4px;padding:4px 8px;line-height:1.3}
+    body.loaded #editCard, body.loaded #resultCard{padding:6px 10px}
+    body.loaded #editCard h2{margin-bottom:4px}
+    body.loaded details{margin-top:6px;padding-top:4px}
+    body.loaded .srow{padding:4px 8px}
+    body.loaded .rtop{margin-bottom:4px}
+  }
+  .preview img.zoom{width:auto!important;max-height:70vh!important;max-width:100%}
+  @media (max-width:350px){
+    .srow{grid-template-columns:minmax(0,1fr) 70px minmax(0,1fr)}
+    .srow .tot,.srow .each{font-size:16px}
+  }
+  @media (min-width:700px){
+    .wrap{padding-top:20px}
+    header h1{font-size:24px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Bill Splitter</h1><span class="ver">First mockup</span></header>
+
+  <div class="modes" role="tablist" aria-label="Mode">
+    <button type="button" class="on" id="mode1" aria-selected="true">Mode 1: Bill photo</button>
+    <button type="button" id="mode2" disabled title="Coming later">Mode 2: Coming later</button>
+  </div>
+
+  <!-- Step 1 -->
+  <section class="card" id="captureCard">
+    <h2>① Take a photo of the bill</h2>
+    <div class="actions">
+      <label class="btn" for="camInput">📷 Take photo</label>
+      <label class="btn sec" for="libInput">🖼️ Choose photo</label>
+      <button type="button" class="btn demo" id="demoBtn">🧾 Try the demo bill (Demo)</button>
+    </div>
+    <input type="file" id="camInput" accept="image/*" capture="environment">
+    <input type="file" id="libInput" accept="image/*">
+    <p class="note capture-note">"Take photo" opens your phone camera; "Choose photo" picks a picture from your library. Everything is processed on your device and nothing is uploaded.</p>
+
+    <div class="preview" id="preview" hidden>
+      <img id="previewImg" alt="Bill preview">
+      <div class="pinfo">
+        <b id="previewTitle"></b> <span class="tag" id="previewTag"></span>
+        <div id="previewName" class="note"></div>
+        <div style="margin-top:6px"><button type="button" class="btn sec small" id="resetBtn">Start over</button></div>
+      </div>
+    </div>
+    <div class="status" id="status" hidden></div>
+  </section>
+
+  <!-- Step 2 -->
+  <section class="card" id="editCard" hidden>
+    <h2>② Check the bill details <span class="cnt" style="font-weight:400;color:var(--muted);font-size:12px">(all editable)</span></h2>
+    <div class="sum">
+      <div class="fld"><label for="restName">Restaurant</label><input id="restName" type="text" autocomplete="off"></div>
+      <div class="fld"><label for="partySize">People</label><select id="partySize"></select></div>
+      <div class="fld"><label for="billTotal">Total (CA$)</label><input id="billTotal" class="num" type="text" inputmode="decimal"></div>
+    </div>
+
+    <details id="itemsBox">
+      <summary>Bill items and categories <span class="cnt" id="itemsCount"></span></summary>
+      <table class="items" aria-label="Bill items">
+        <thead><tr><th>Item</th><th style="width:64px">Price</th><th style="width:118px">Category</th><th></th></tr></thead>
+        <tbody id="itemsBody"></tbody>
+      </table>
+      <button type="button" class="btn sec small" id="addItemBtn" style="margin-top:4px">+ Add item</button>
+      <div class="charges" id="charges">
+        <div class="fld"><label for="foodBase">Food subtotal</label><input id="foodBase" class="num" type="text" readonly tabindex="-1"></div>
+        <div class="fld"><label for="naBase">Non-alcoholic subtotal</label><input id="naBase" class="num" type="text" readonly tabindex="-1"></div>
+        <div class="fld"><label for="alBase">Alcohol subtotal</label><input id="alBase" class="num" type="text" readonly tabindex="-1"></div>
+        <div class="fld"><label for="svc">Service charge (CA$)</label><input id="svc" class="num" type="text" inputmode="decimal"></div>
+        <div class="fld"><label for="tax">Tax (CA$)</label><input id="tax" class="num" type="text" inputmode="decimal"></div>
+      </div>
+      <div class="chk" id="checkLine"></div>
+    </details>
+  </section>
+
+  <!-- Step 3 -->
+  <section class="card" id="resultCard" hidden>
+    <div class="rtop">
+      <h2 class="rhead">③ Amount per person</h2>
+      <span class="tag demo" id="resultDemoTag" hidden>Demo numbers</span>
+    </div>
+    <div class="rows">
+      <div class="srow food" data-cat="food">
+        <div><div class="lab">Food total</div><div class="tot" id="foodTot"></div><div class="sub" id="foodSub"></div></div>
+        <div class="mid"><label for="foodPpl">People</label><select class="ppl" id="foodPpl" aria-label="People sharing food"></select></div>
+        <div class="pp"><div class="lab">Per person</div><div class="each" id="foodEach"></div><div class="rem" id="foodRem"></div></div>
+      </div>
+      <div class="srow na" data-cat="na">
+        <div><div class="lab">Non-alcoholic drinks total</div><div class="tot" id="naTot"></div><div class="sub" id="naSub"></div></div>
+        <div class="mid"><label for="naPpl">People</label><select class="ppl" id="naPpl" aria-label="People sharing non-alcoholic drinks"></select></div>
+        <div class="pp"><div class="lab">Per person</div><div class="each" id="naEach"></div><div class="rem" id="naRem"></div></div>
+      </div>
+      <div class="srow al" data-cat="al">
+        <div><div class="lab">Alcoholic drinks total</div><div class="tot" id="alTot"></div><div class="sub" id="alSub"></div></div>
+        <div class="mid"><label for="alPpl">People</label><select class="ppl" id="alPpl" aria-label="People sharing alcoholic drinks"></select></div>
+        <div class="pp"><div class="lab">Per person</div><div class="each" id="alEach"></div><div class="rem" id="alRem"></div></div>
+      </div>
+    </div>
+    <div class="explain" id="allocExplain"></div>
+    <div class="chk" id="allocCheck"></div>
+    <div class="who" id="whoPays"></div>
+  </section>
+
+  <p class="foot">First mockup: automatic bill reading is simulated; there is no real OCR yet.</p>
+</div>
+
+<script>
+(function(){
+  'use strict';
+  var $ = function(id){ return document.getElementById(id); };
+  var CATS = ['food','na','al'];
+  var CAT_NAME = {food:'Food', na:'Non-alcoholic', al:'Alcoholic'};
+
+  // ---------- money helpers (integer cents) ----------
+  function toCents(v){
+    if (typeof v === 'number') return Math.round(v*100);
+    var s = String(v==null?'':v).replace(/[^0-9.\-]/g,'');
+    if (s === '' || s === '-' || s === '.') return 0;
+    var n = parseFloat(s);
+    return isNaN(n) ? 0 : Math.round(n*100);
+  }
+  function fmt(c){
+    var neg = c < 0; c = Math.abs(c);
+    var s = (c/100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg?'-':'') + 'CA$' + s;
+  }
+  function plain(c){ return (c/100).toFixed(2); }
+  function esc(s){ return String(s).replace(/[&<>"']/g, function(m){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];}); }
+
+  // ---------- dropdowns 1..20 ----------
+  function fillPeople(sel){
+    for (var i=1;i<=20;i++){ var o=document.createElement('option'); o.value=i; o.textContent=String(i); sel.appendChild(o); }
+  }
+  ['partySize','foodPpl','naPpl','alPpl'].forEach(function(id){ fillPeople($(id)); });
+
+  // ---------- state ----------
+  var state = { source:null, items:[], svc:0, tax:0, billTotal:0, party:1 };
+
+  // Demo bill
+  var DEMO = {
+    restaurant: 'Green Garden Cafe', party: 4, billTotal: 60610,
+    svc: 5510, tax: 0,
+    items: [
+      {name:'BBQ pork rice', amt:6800, cat:'food'},
+      {name:'Singapore fried noodles', amt:7800, cat:'food'},
+      {name:'Beef chow fun', amt:7200, cat:'food'},
+      {name:'Wonton noodles', amt:5200, cat:'food'},
+      {name:'Iced lemon tea x2', amt:4400, cat:'na'},
+      {name:'Iced milk tea', amt:2000, cat:'na'},
+      {name:'Hot lemon water', amt:1800, cat:'na'},
+      {name:'Draft beer x3', amt:14400, cat:'al'},
+      {name:'Red wine (glass)', amt:5500, cat:'al'}
+    ]
+  };
+
+  // ---------- demo receipt image (SVG, drawn locally) ----------
+  function demoReceiptSVG(){
+    var lines = [
+      ['Green Garden Cafe', ''],
+      ['(DEMO BILL)', ''],
+      ['Table: 12      Guests: 4', ''],
+      ['------------------------------', ''],
+      ['BBQ pork rice', '68.00'], ['Singapore fried noodles', '78.00'], ['Beef chow fun', '72.00'],
+      ['Wonton noodles', '52.00'],
+      ['Iced lemon tea x2', '44.00'], ['Iced milk tea', '20.00'], ['Hot lemon water', '18.00'],
+      ['Draft beer x3', '144.00'], ['Red wine (glass)', '55.00'],
+      ['------------------------------', ''],
+      ['Subtotal', '551.00'], ['Service charge 10%', '55.10'],
+      ['------------------------------', ''],
+      ['TOTAL', '606.10'],
+      ['', ''], ['Thank you!', '']
+    ];
+    var h = 40 + lines.length*26 + 20;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="'+h+'" viewBox="0 0 360 '+h+'">'
+      + '<rect width="360" height="'+h+'" fill="#fffdf6"/>'
+      + '<rect x="6" y="6" width="348" height="'+(h-12)+'" fill="none" stroke="#e6e0cf"/>';
+    lines.forEach(function(l, i){
+      var y = 44 + i*26;
+      var big = i===0 ? ' font-size="24" font-weight="bold"' : ' font-size="17"';
+      var anchor = i===0 || i===1 || i===lines.length-1 ? ' text-anchor="middle" x="180"' : ' x="26"';
+      svg += '<text'+anchor+' y="'+y+'" font-family="PingFang HK, Noto Sans CJK TC, sans-serif"'+big+' fill="#222">'+esc(l[0])+'</text>';
+      if (l[1]) svg += '<text x="334" y="'+y+'" text-anchor="end" font-family="Menlo, monospace" font-size="17" fill="#222">'+l[1]+'</text>';
+    });
+    svg += '</svg>';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+
+  // ---------- items table ----------
+  function renderItems(){
+    var tb = $('itemsBody'); tb.innerHTML = '';
+    state.items.forEach(function(it, idx){
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td><input type="text" class="iname" data-i="'+idx+'" value="'+esc(it.name)+'" aria-label="Item name"></td>'
+        + '<td><input type="text" inputmode="decimal" class="amt iamt" data-i="'+idx+'" value="'+plain(it.amt)+'" aria-label="Price"></td>'
+        + '<td><select class="icat cat-'+it.cat+'" data-i="'+idx+'" aria-label="Category">'
+        + CATS.map(function(c){ return '<option value="'+c+'"'+(c===it.cat?' selected':'')+'>'+CAT_NAME[c]+'</option>'; }).join('')
+        + '</select></td>'
+        + '<td class="del"><button type="button" class="idel" data-i="'+idx+'" aria-label="Delete">×</button></td>';
+      tb.appendChild(tr);
+    });
+    $('itemsCount').textContent = '(' + state.items.length + (state.items.length === 1 ? ' item)' : ' items)');
+  }
+  $('itemsBody').addEventListener('input', function(e){
+    var t = e.target, i = +t.dataset.i;
+    if (isNaN(i) || !state.items[i]) return;
+    if (t.classList.contains('iname')) state.items[i].name = t.value;
+    if (t.classList.contains('iamt')) state.items[i].amt = toCents(t.value);
+    recalc();
+  });
+  $('itemsBody').addEventListener('change', function(e){
+    var t = e.target, i = +t.dataset.i;
+    if (t.classList.contains('icat') && state.items[i]){
+      state.items[i].cat = t.value;
+      t.className = 'icat cat-' + t.value;
+      recalc();
+    }
+    if (t.classList.contains('iamt')) t.value = plain(toCents(t.value));
+  });
+  $('itemsBody').addEventListener('click', function(e){
+    var b = e.target.closest('.idel'); if (!b) return;
+    state.items.splice(+b.dataset.i, 1); renderItems(); recalc();
+  });
+  $('addItemBtn').addEventListener('click', function(){
+    state.items.push({name:'', amt:0, cat:'food'}); renderItems(); recalc();
+    var ins = $('itemsBody').querySelectorAll('.iname'); if (ins.length) ins[ins.length-1].focus();
+  });
+
+  // ---------- allocation ----------
+  // Distribute "extra" cents proportionally to base amounts using largest remainder,
+  // so allocated shares sum exactly to extra.
+  function allocate(extra, base){
+    var total = base.food + base.na + base.al;
+    var out = {food:0, na:0, al:0};
+    if (extra === 0) return out;
+    var weights = total > 0 ? base : {food:1, na:1, al:1}; // no items: split equally
+    var wsum = weights.food + weights.na + weights.al;
+    var sign = extra < 0 ? -1 : 1, ex = Math.abs(extra);
+    var fr = [], used = 0;
+    CATS.forEach(function(c){
+      var exact = ex * weights[c] / wsum;
+      var f = Math.floor(exact);
+      out[c] = f; used += f; fr.push({c:c, r: exact - f});
+    });
+    var left = ex - used;
+    fr.sort(function(a,b){ return b.r - a.r || CATS.indexOf(a.c)-CATS.indexOf(b.c); });
+    for (var k=0; k<left; k++) out[fr[k % 3].c] += 1;
+    CATS.forEach(function(c){ out[c] *= sign; });
+    return out;
+  }
+
+  function splitPerPerson(total, n){
+    // each = floor to cents; remainder cents shared out one each
+    var sign = total < 0 ? -1 : 1, t = Math.abs(total);
+    var each = Math.floor(t / n), rem = t - each*n;
+    return {each: each*sign, rem: rem, n: n};
+  }
+
+  function recalc(){
+    var base = {food:0, na:0, al:0};
+    state.items.forEach(function(it){ if (base[it.cat] != null) base[it.cat] += it.amt; });
+    state.svc = toCents($('svc').value); state.tax = toCents($('tax').value);
+    state.billTotal = toCents($('billTotal').value);
+    $('foodBase').value = plain(base.food); $('naBase').value = plain(base.na); $('alBase').value = plain(base.al);
+
+    var itemsSum = base.food + base.na + base.al;
+    var computed = itemsSum + state.svc + state.tax;
+    var chk = $('checkLine');
+    if (state.items.length === 0 && state.billTotal === 0){
+      chk.className = 'chk';
+      chk.textContent = 'Enter the items, service charge and total while looking at the photo.';
+    } else if (computed === state.billTotal){
+      chk.className = 'chk ok';
+      chk.textContent = '✓ Items ' + fmt(itemsSum) + ' + service charge ' + fmt(state.svc) + ' + tax ' + fmt(state.tax) + '' + ' = ' + fmt(computed) + ', which matches the bill total';
+    } else {
+      chk.className = 'chk bad';
+      chk.textContent = '⚠ Items ' + fmt(itemsSum) + ' + service charge ' + fmt(state.svc) + ' + tax ' + fmt(state.tax) + '' + ' = ' + fmt(computed) + ', which differs from the bill total ' + fmt(state.billTotal) + ' by ' + fmt(state.billTotal - computed) + '. The split below uses the calculated amount, so please check.';
+    }
+
+    var extra = state.svc + state.tax;
+    var alloc = allocate(extra, base);
+    var tot = {};
+    CATS.forEach(function(c){ tot[c] = base[c] + alloc[c]; });
+
+    CATS.forEach(function(c){
+      $(c+'Tot').textContent = fmt(tot[c]);
+      $(c+'Sub').textContent = 'Base ' + fmt(base[c]) + (alloc[c] ? (alloc[c]>0?' + share ':' − share ') + fmt(Math.abs(alloc[c])) : '');
+      var n = +$(c+'Ppl').value || 1;
+      var s = splitPerPerson(tot[c], n);
+      $(c+'Each').textContent = fmt(s.each);
+      if (s.rem > 0) $(c+'Rem').textContent = 'Left over ' + fmt(s.rem);
+      else if (s.rem < 0) $(c+'Rem').textContent = 'Short ' + fmt(-s.rem);
+      else $(c+'Rem').textContent = '';
+    });
+
+    var sum3 = tot.food + tot.na + tot.al;
+    $('allocExplain').textContent = 'Service charge ' + fmt(state.svc) + ' and tax ' + fmt(state.tax)
+      + ' are shared across the three categories in proportion to their base prices, so the three category totals add up to the whole bill.';
+    var ac = $('allocCheck');
+    var emptyBill = state.items.length === 0 && state.billTotal === 0;
+    ac.hidden = emptyBill; $('whoPays').hidden = emptyBill;
+    ac.className = 'chk ' + (sum3 === computed ? 'ok' : 'bad');
+    ac.textContent = 'Three categories ' + fmt(tot.food) + ' + ' + fmt(tot.na) + ' + ' + fmt(tot.al) + ' = ' + fmt(sum3)
+      + (sum3 === state.billTotal ? ', equal to the bill total ✓' : ' (bill total ' + fmt(state.billTotal) + ')');
+
+    // who pays what (by group), only meaningful if counts differ
+    var nf = +$('foodPpl').value, nn = +$('naPpl').value, na = +$('alPpl').value;
+    var pf = splitPerPerson(tot.food, nf).each, pn = splitPerPerson(tot.na, nn).each, pa = splitPerPerson(tot.al, na).each;
+    // two bottom lines: each component uses its own row's current per-person amount
+    $('whoPays').innerHTML =
+      '<div class="combo" id="comboFoodNa"><span class="cl">Per person, food + non-alcoholic</span><span class="cv">' + fmt(pf+pn) + '</span>'
+      + '<span class="cd">Food ' + fmt(pf) + ' (' + nf + (nf===1?' person)':' people)') + ' + non-alcoholic ' + fmt(pn) + ' (' + nn + (nn===1?' person)':' people)') + '</span></div>'
+      + '<div class="combo" id="comboFoodAl"><span class="cl">Per person, food + alcohol</span><span class="cv">' + fmt(pf+pa) + '</span>'
+      + '<span class="cd">Food ' + fmt(pf) + ' (' + nf + (nf===1?' person)':' people)') + ' + alcohol ' + fmt(pa) + ' (' + na + (na===1?' person)':' people)') + '</span></div>';
+  }
+
+  // ---------- load a bill into the form ----------
+  function setParty(n){
+    n = Math.min(20, Math.max(1, n|0 || 1));
+    $('partySize').value = n;
+    CATS.forEach(function(c){ $(c+'Ppl').value = n; });
+  }
+  function showResult(show){
+    $('editCard').hidden = !show; $('resultCard').hidden = !show;
+  }
+  function loadBill(b, source){
+    state.source = source;
+    state.items = b.items.map(function(it){ return {name:it.name, amt:it.amt, cat:it.cat}; });
+    $('restName').value = b.restaurant;
+    $('billTotal').value = plain(b.billTotal);
+    $('svc').value = plain(b.svc); $('tax').value = plain(b.tax);
+    setParty(b.party);
+    renderItems();
+    $('resultDemoTag').hidden = source !== 'demo';
+    showResult(true);
+    document.body.classList.add('loaded');
+    $('previewImg').classList.remove('zoom');
+    recalc();
+  }
+
+  function showPreview(src, title, tagText, tagClass, name){
+    $('preview').hidden = false;
+    $('previewImg').src = src;
+    $('previewTitle').textContent = title;
+    $('previewTag').textContent = tagText;
+    $('previewTag').className = 'tag ' + tagClass;
+    $('previewName').textContent = name || '';
+  }
+
+  $('demoBtn').addEventListener('click', function(){
+    showPreview(demoReceiptSVG(), 'Demo bill', 'Demo', 'demo', 'Green Garden Cafe · 4 people');
+    var st = $('status'); st.hidden = false; st.className = 'status info';
+    st.textContent = 'Demo: the details below are a prepared sample reading, not real OCR. Feel free to edit them.';
+    $('itemsBox').open = false;
+    loadBill(DEMO, 'demo');
+    window.scrollTo(0,0);
+  });
+
+  function onPhoto(input){
+    var f = input.files && input.files[0];
+    if (!f) return;
+    var url = URL.createObjectURL(f);
+    showPreview(url, 'Your bill photo', 'Not read automatically', 'manual', f.name);
+    var st = $('status'); st.hidden = false; st.className = 'status';
+    st.textContent = 'This first version cannot read bills yet (OCR is still simulated), so please fill in this photo yourself. Use the photo to enter the restaurant, number of people and total, and add each item with its category.';
+    var blank = {restaurant:'', party: state.source ? (+$('partySize').value||2) : 2, billTotal:0, svc:0, tax:0, items:[]};
+    if (state.source === 'photo'){ blank.party = +$('partySize').value || 2; }
+    loadBill(blank, 'photo');
+    setParty(blank.party);
+    $('itemsBox').open = true;
+    input.value = '';
+  }
+  $('camInput').addEventListener('change', function(){ onPhoto(this); });
+  $('libInput').addEventListener('change', function(){ onPhoto(this); });
+
+  $('previewImg').addEventListener('click', function(){ if (document.body.classList.contains('loaded')) this.classList.toggle('zoom'); });
+  $('resetBtn').addEventListener('click', function(){
+    state.source = null;
+    $('preview').hidden = true; $('status').hidden = true;
+    showResult(false);
+    document.body.classList.remove('loaded');
+    window.scrollTo({top:0, behavior:'smooth'});
+  });
+
+  $('partySize').addEventListener('change', function(){ setParty(+$('partySize').value); recalc(); });
+  CATS.forEach(function(c){ $(c+'Ppl').addEventListener('change', recalc); });
+  ['billTotal','svc','tax'].forEach(function(id){
+    $(id).addEventListener('input', recalc);
+    $(id).addEventListener('change', function(){ $(id).value = plain(toCents($(id).value)); recalc(); });
+  });
+
+  // expose for tests
+  window.__billSplit = { state: state, recalc: recalc, toCents: toCents };
+})();
+</script>
+</body>
+</html>
